@@ -16,10 +16,17 @@
 #include "../definition/definition.h"
 #include "../dfa/dfa.h"
 
+#include "boiler_plate.h"
+
 #include "generate.h"
 
 
 typedef struct Context {
+	struct {
+		char *buffer;
+		size_t len;
+		FILE *fp;
+	} includes_out;
 	struct {
 		char *buffer;
 		size_t len;
@@ -48,6 +55,7 @@ typedef struct Context {
 	FILE *out_file;
 } Context;
 
+static void generate_includes(Context ctx);
 static void generate_table(Context ctx, Grammar grammar, ParseTable table);
 static void print_symbol(FILE *fp, Symbol s) __attribute__((unused));
 static void print_symbols(Context ctx, Grammar g);
@@ -61,6 +69,7 @@ void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable tab
 	(void) raw_rules;
 	Context context = { 0 };
 
+	context.includes_out.fp = open_memstream(&context.includes_out.buffer, &context.includes_out.len);
 	context.table_out.fp = open_memstream(&context.table_out.buffer, &context.table_out.len);
 	context.symbol_out.fp = open_memstream(&context.symbol_out.buffer, &context.symbol_out.len);
 	context.parser_out.fp = open_memstream(&context.parser_out.buffer, &context.parser_out.len);
@@ -74,6 +83,7 @@ void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable tab
 		return;
 	}
 
+	generate_includes(context);
 	generate_table(context, grammar, table);
 	print_symbols(context, grammar);
 	generate_ast(context, grammar);
@@ -93,13 +103,15 @@ void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable tab
 	dfa_delete(&dfa);
 	generate_parser(context, grammar, table);
 
+	fclose(context.includes_out.fp);
 	fclose(context.table_out.fp);
 	fclose(context.symbol_out.fp);
 	fclose(context.parser_out.fp);
 	fclose(context.lexer_out.fp);
 	fclose(context.ast_out.fp);
 
-	if((context.table_out.len > fwrite(context.table_out.buffer, 1, context.table_out.len, context.out_file) ||
+	if((context.includes_out.len > fwrite(context.includes_out.buffer, 1, context.includes_out.len, context.out_file)) ||
+	   (context.table_out.len > fwrite(context.table_out.buffer, 1, context.table_out.len, context.out_file) ||
 	   (context.symbol_out.len > fwrite(context.symbol_out.buffer, 1, context.symbol_out.len, context.out_file)) ||
 	   (context.ast_out.len > fwrite(context.ast_out.buffer, 1, context.ast_out.len, context.out_file)) ||
 	   (context.lexer_out.len > fwrite(context.lexer_out.buffer, 1, context.lexer_out.len, context.out_file)) ||
@@ -108,6 +120,7 @@ void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable tab
 	}
 
 	fclose(context.out_file);
+	free(context.includes_out.buffer);
 	free(context.table_out.buffer);
 	free(context.symbol_out.buffer);
 	free(context.ast_out.buffer);
@@ -115,51 +128,18 @@ void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable tab
 	free(context.parser_out.buffer);
 }
 
+static void generate_includes(Context ctx) {
+	fputs(includes, ctx.includes_out.fp);
+}
+
 static void generate_table(Context ctx, Grammar grammar, ParseTable table) {
 	(void) grammar;
 	FILE *fp = ctx.table_out.fp;
 
-	fprintf(fp, "#include <stdint.h>\n");
-	fprintf(fp, "#include <stddef.h>\n");
-	fprintf(fp, "#include <stdbool.h>\n");
-	fprintf(fp, "#include <stdio.h>\n");
-	fprintf(fp, "#include \"utf8.h\"\n");
-	fprintf(fp, "#include \"cvector.h\"\n");
-	fprintf(fp, "\n");
-	fprintf(fp, "/*\n");
-	fprintf(fp, " * C99 standard guarantees sizeof enum is >= sizeof int\n");
-	fprintf(fp, " * First 4 bits will store metadata\n");
-	fprintf(fp, " * Last 28 bits will be used store to specify the state or production\n");
-	fprintf(fp, " * Allowing for 2^28 # of states to shift to or productions to reduce by. Which is more than sufficient...\n");
-	fprintf(fp, " *\n");
-	fprintf(fp, " * An all zero action is an error so a zeroed table starts out as all errors\n");
-	fprintf(fp, " *\n");
-	fprintf(fp, " * Diagram:\n");
-	fprintf(fp, " * 	Reduce #33: 0 1 0 0 | 0 0 ... 1 0 0 0 0 1\n");
-	fprintf(fp, " * 		    	    | \\_________________/\n");
-	fprintf(fp, " *	                    |  \\What production to reduce by\n");
-	fprintf(fp, " * 	      Reduce bit set/\n");
-	fprintf(fp, " */\n");
-	fprintf(fp, "typedef enum ParseTableActionType {\n");
-	fprintf(fp, "	ParseTableActionType_Error = 0x0 << 0,\n");
-	fprintf(fp, "	ParseTableActionType_Accept = 0x1 << 0,\n");
-	fprintf(fp, "	ParseTableActionType_Shift = 0x1 << 1,\n");
-	fprintf(fp, "	ParseTableActionType_Reduce = 0x1 << 2,\n");
-	fprintf(fp, "} ParseTableActionType;\n");
-	fprintf(fp, "typedef uint32_t ParseTableAction;\n");
-	fprintf(fp, "static const uint32_t ParseTableActionTypeShift = 28;\n");
-	fprintf(fp, "static const uint32_t ParseTableActionValueMask = (UINT32_C(1) << 28) - 1;\n");
-	fprintf(fp, "static const uint32_t ActionError = ParseTableActionType_Error;\n");
-	fprintf(fp, "/* GotoError\n");
-	fprintf(fp, " *\n");
-	fprintf(fp, " * Marks a goto table entry with no transition\n");
-	fprintf(fp, " */\n");
-	fprintf(fp, "static const uint32_t GotoError = UINT32_MAX;\n");
-	fprintf(fp, "typedef uint32_t ParseTableGoto;\n");
+	fputs(table_definitions, fp);
 	fprintf(fp, "#define ACTION_TABLE_COLUMNS %zu\n", (size_t) table.num_terminals + 1);
 	fprintf(fp, "#define GOTO_TABLE_COLUMNS %zu\n", (size_t) table.num_nonterminals);
 	fprintf(fp, "#define NUM_PRODUCTIONS %zu\n", (size_t) table.num_productions);
-
 	fprintf(fp, "static const ParseTableAction action_table[%zu * ACTION_TABLE_COLUMNS] = {\n", (size_t) table.num_states);
 
 	for(size_t state_index = 0; state_index < table.num_states; state_index += 1) {
@@ -269,178 +249,7 @@ static void generate_token_types(FILE *fp, Grammar g) {
 	cvector_free(store);
 }
 
-/* lexer_declarations
- *
- * Emitted before the lexer tables, everything the tables and the driver need declared
- */
-static const char lexer_declarations[] =
-	"#define LEXER_DEAD UINT32_C(0)\n"
-	"#define LEXER_START UINT32_C(1)\n"
-	"#define LEXER_NONE UINT32_MAX\n"
-	"/* LexerRange\n"
-	" *\n"
-	" * Consecutive codepoints sharing a column of lexer_transitions, a codepoint outside every range is class 0\n"
-	" */\n"
-	"typedef struct LexerRange {\n"
-	"\tutf8_int32_t first;\n"
-	"\tutf8_int32_t last;\n"
-	"\tuint32_t class_index;\n"
-	"} LexerRange;\n"
-	"/* Lexer\n"
-	" *\n"
-	" * MEMBERS:\n"
-	" * \tsource: text being lexed, borrowed, tokens point into it\n"
-	" * \tlength: bytes in source\n"
-	" * \toffset: byte offset of the next unlexed character\n"
-	" * \trow, col: position of offset, both start at 1\n"
-	" */\n"
-	"typedef struct Lexer {\n"
-	"\tconst char *source;\n"
-	"\tsize_t length;\n"
-	"\tsize_t offset;\n"
-	"\tuint32_t row;\n"
-	"\tuint32_t col;\n"
-	"} Lexer;\n";
 
-/* lexer_driver
- *
- * Emitted after the lexer tables, a maximal munch driver over them
- */
-static const char * const lexer_driver =
-"/* lexer_codepoint\n"
-" *\n"
-" * utf8codepoint at a byte offset, a sequence cut off by the end of the text is not read and\n"
-" * yields -1, which is class 0\n"
-" */\n"
-"static utf8_int32_t lexer_codepoint(const Lexer *l, size_t offset, size_t *size) {\n"
-"\tutf8_int32_t codepoint = -1;\n"
-"\n"
-"\t*size = utf8codepointcalcsize(l->source + offset);\n"
-"\n"
-"\tif(*size <= l->length - offset) {\n"
-"\t\tutf8codepoint(l->source + offset, &codepoint);\n"
-"\t} else {\n"
-"\t\t*size = 1;\n"
-"\t}\n"
-"\n"
-"\treturn codepoint;\n"
-"}\n"
-"/* lexer_class\n"
-" *\n"
-" * Binary search of lexer_ranges for the column of a codepoint\n"
-" */\n"
-"static uint32_t lexer_class(utf8_int32_t codepoint) {\n"
-"\tsize_t low = 0;\n"
-"\tsize_t high = LEXER_NUM_RANGES;\n"
-"\n"
-"\twhile(low < high) {\n"
-"\t\tsize_t middle = low + (high - low) / 2;\n"
-"\n"
-"\t\tif(codepoint < lexer_ranges[middle].first) {\n"
-"\t\t\thigh = middle;\n"
-"\t\t} else if(codepoint > lexer_ranges[middle].last) {\n"
-"\t\t\tlow = middle + 1;\n"
-"\t\t} else {\n"
-"\t\t\treturn lexer_ranges[middle].class_index;\n"
-"\t\t}\n"
-"\t}\n"
-"\n"
-"\treturn 0;\n"
-"}\n"
-"/* lexer_consume\n"
-" *\n"
-" * Moves a Lexer to a byte offset, keeping its row and column up to date\n"
-" */\n"
-"static void lexer_consume(Lexer *l, size_t end) {\n"
-"\tfor(; l->offset < end; l->offset += 1) {\n"
-"\t\tunsigned char c = (unsigned char) l->source[l->offset];\n"
-"\n"
-"\t\tif(c == '\\n') {\n"
-"\t\t\tl->row += 1;\n"
-"\t\t\tl->col = 1;\n"
-"\t\t} else if((c & 0xC0) != 0x80) {\n"
-"\t\t\tl->col += 1;\n"
-"\t\t}\n"
-"\t}\n"
-"}\n"
-"/* lexer_new\n"
-" *\n"
-" * Creates a Lexer over text, the text must outlive the Lexer and its tokens\n"
-" */\n"
-"Lexer lexer_new(const char *source, size_t length) {\n"
-"\treturn (Lexer) {\n"
-"\t\t.source = source,\n"
-"\t\t.length = length,\n"
-"\t\t.offset = 0,\n"
-"\t\t.row = 1,\n"
-"\t\t.col = 1,\n"
-"\t};\n"
-"}\n"
-"/* lexer_next\n"
-" *\n"
-" * Skips whitespace then returns the longest token at the Lexer's position. Text that starts no\n"
-" * token is returned one codepoint at a time as TokenType_Invalid. At the end it returns TokenType_EOF.\n"
-" */\n"
-"Token lexer_next(Lexer *l) {\n"
-"\tconst unsigned char *source = (const unsigned char *) l->source;\n"
-"\n"
-"\twhile(l->offset < l->length && (source[l->offset] == ' ' || (source[l->offset] >= '\\t' && source[l->offset] <= '\\r'))) {\n"
-"\t\tlexer_consume(l, l->offset + 1);\n"
-"\t}\n"
-"\n"
-"\tToken result = {\n"
-"\t\t.lexeme = {\n"
-"\t\t\t.data = l->source + l->offset,\n"
-"\t\t\t.length = 0,\n"
-"\t\t},\n"
-"\t\t.tag = TokenType_EOF,\n"
-"\t\t.pos = {\n"
-"\t\t\t.row = l->row,\n"
-"\t\t\t.col = l->col,\n"
-"\t\t},\n"
-"\t};\n"
-"\n"
-"\tif(l->offset >= l->length) {\n"
-"\t\treturn result;\n"
-"\t}\n"
-"\n"
-"\tuint32_t state = LEXER_START;\n"
-"\tuint32_t tag = LEXER_NONE;\n"
-"\tsize_t end = l->offset;\n"
-"\n"
-"\t// Run until the DFA dies, remembering the last accepting position\n"
-"\tfor(size_t i = l->offset; i < l->length;) {\n"
-"\t\tsize_t size;\n"
-"\t\tutf8_int32_t codepoint = lexer_codepoint(l, i, &size);\n"
-"\n"
-"\t\tstate = lexer_transitions[state * LEXER_NUM_CLASSES + lexer_class(codepoint)];\n"
-"\n"
-"\t\tif(state == LEXER_DEAD) {\n"
-"\t\t\tbreak;\n"
-"\t\t}\n"
-"\n"
-"\t\ti += size;\n"
-"\n"
-"\t\tif(lexer_accept[state] != LEXER_NONE) {\n"
-"\t\t\ttag = lexer_accept[state];\n"
-"\t\t\tend = i;\n"
-"\t\t}\n"
-"\t}\n"
-"\n"
-"\tif(tag == LEXER_NONE) {\n"
-"\t\tsize_t size;\n"
-"\n"
-"\t\tlexer_codepoint(l, l->offset, &size);\n"
-"\t\tend = l->offset + size;\n"
-"\t\ttag = TokenType_Invalid;\n"
-"\t}\n"
-"\n"
-"\tresult.lexeme.length = end - l->offset;\n"
-"\tresult.tag = (TokenType) tag;\n"
-"\tlexer_consume(l, end);\n"
-"\n"
-"\treturn result;\n"
-"}\n";
 
 /* generate_lexer
  *
@@ -699,117 +508,6 @@ static void print_symbols(Context ctx, Grammar g) {
 
 	cvector_free(store);
 }
-
-/* parser_declarations
- *
- * Emitted before the per nonterminal reduce functions
- */
-static const char *parser_declarations =
-"/* ast_push\n"
-" *\n"
-" * Finishes a reduce: pops the production's symbols off both stacks, stores the node, then pushes\n"
-" * the node and the state the goto table moves to\n"
-" *\n"
-" * RETURNS:\n"
-" * \tfalse if the goto table has no transition, the table and the driver disagree\n"
-" */\n"
-"static bool ast_push(AST *ast, cvector(ASTIndex) *node_stack, cvector(uint32_t) *state_stack, uint32_t production, ASTNode node) {\n"
-"\tfor(uint32_t i = 0; i < pop_count[production]; i += 1) {\n"
-"\t\tcvector_pop_back(*node_stack);\n"
-"\t\tcvector_pop_back(*state_stack);\n"
-"\t}\n"
-"\n"
-"\tParseTableGoto next = goto_table[*cvector_back(*state_stack) * GOTO_TABLE_COLUMNS + production_lhs[production]];\n"
-"\n"
-"\tif(next == GotoError) {\n"
-"\t\treturn false;\n"
-"\t}\n"
-"\n"
-"\tcvector_push_back(ast->nodes, node);\n"
-"\tcvector_push_back(*node_stack, (ASTIndex) (cvector_size(ast->nodes) - 1));\n"
-"\tcvector_push_back(*state_stack, next);\n"
-"\n"
-"\treturn true;\n"
-"}\n";
-
-/* parser_driver
- *
- * Emitted after parser_reduce, the shift reduce loop over the tables
- */
-static const char *parser_driver =
-"/* parser_parse\n"
-" *\n"
-" * Parses text into an AST. Every symbol, terminals included, is a node in AST.nodes and every\n"
-" * ASTIndex and TokenIndex indexes AST.nodes. Children are stored before their parent so the root\n"
-" * is the last node. The text must outlive the AST, tokens point into it.\n"
-" *\n"
-" * On a syntax error the error is printed to stderr, nothing is recovered, and AST.nodes is NULL.\n"
-" */\n"
-"AST parser_parse(const char *source, size_t length) {\n"
-"\tAST result = {\n"
-"\t\t.scratch = NULL,\n"
-"\t\t.tokens = NULL,\n"
-"\t\t.nodes = NULL,\n"
-"\t};\n"
-"\tLexer lexer = lexer_new(source, length);\n"
-"\tcvector(ASTIndex) node_stack = NULL;\n"
-"\tcvector(uint32_t) state_stack = NULL;\n"
-"\tToken current = lexer_next(&lexer);\n"
-"\tbool done = false;\n"
-"\n"
-"\tcvector_push_back(state_stack, UINT32_C(0));\n"
-"\n"
-"\twhile(!done) {\n"
-"\t\tuint32_t state = *cvector_back(state_stack);\n"
-"\t\t// Invalid text is not a column of the action table\n"
-"\t\tParseTableAction action = current.tag == TokenType_Invalid ? ActionError : action_table[state * ACTION_TABLE_COLUMNS + (uint32_t) current.tag];\n"
-"\t\tuint32_t value = action & ParseTableActionValueMask;\n"
-"\t\tbool error = false;\n"
-"\n"
-"\t\tswitch(action >> ParseTableActionTypeShift) {\n"
-"\t\tcase ParseTableActionType_Shift: {\n"
-"\t\t\tASTNode node = {\n"
-"\t\t\t\t.token = current,\n"
-"\t\t\t\t.tag = ASTType_Token,\n"
-"\t\t\t};\n"
-"\n"
-"\t\t\tcvector_push_back(result.nodes, node);\n"
-"\t\t\tcvector_push_back(node_stack, (ASTIndex) (cvector_size(result.nodes) - 1));\n"
-"\t\t\tcvector_push_back(state_stack, value);\n"
-"\t\t\tcurrent = lexer_next(&lexer);\n"
-"\t\t\tbreak;\n"
-"\t\t}\n"
-"\t\tcase ParseTableActionType_Reduce:\n"
-"\t\t\terror = !parser_reduce(&result, &node_stack, &state_stack, value);\n"
-"\t\t\tbreak;\n"
-"\t\tcase ParseTableActionType_Accept:\n"
-"\t\t\tdone = true;\n"
-"\t\t\tbreak;\n"
-"\t\tdefault:\n"
-"\t\t\terror = true;\n"
-"\t\t\tbreak;\n"
-"\t\t}\n"
-"\n"
-"\t\tif(error) {\n"
-"\t\t\tif(current.tag == TokenType_Invalid) {\n"
-"\t\t\t\tfprintf(stderr, \"%u:%u: invalid text '%.*s'\\n\", current.pos.row, current.pos.col, (int) current.lexeme.length, current.lexeme.data);\n"
-"\t\t\t} else if(current.tag == TokenType_EOF) {\n"
-"\t\t\t\tfprintf(stderr, \"%u:%u: unexpected end of input\\n\", current.pos.row, current.pos.col);\n"
-"\t\t\t} else {\n"
-"\t\t\t\tfprintf(stderr, \"%u:%u: unexpected %s '%.*s'\\n\", current.pos.row, current.pos.col, symbols[current.tag], (int) current.lexeme.length, current.lexeme.data);\n"
-"\t\t\t}\n"
-"\n"
-"\t\t\tcvector_free(result.nodes);\n"
-"\t\t\tresult.nodes = NULL;\n"
-"\t\t\tdone = true;\n"
-"\t\t}\n"
-"\t}\n"
-"\n"
-"\tcvector_free(node_stack);\n"
-"\tcvector_free(state_stack);\n"
-"\n"
-"\treturn result;\n"
-"}\n";
 
 /* generate_parser
  *

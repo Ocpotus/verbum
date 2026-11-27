@@ -52,7 +52,8 @@ typedef struct Context {
 		size_t len;
 		FILE *fp;
 	} lexer_out;
-	FILE *out_file;
+	FILE *source_file;
+	FILE *header_file;
 } Context;
 
 static void generate_includes(Context ctx);
@@ -63,6 +64,7 @@ static void generate_token_types(FILE *fp, Grammar g);
 static void generate_ast(Context context, Grammar grammar);
 static void generate_lexer(Context context, DFATable table);
 static void generate_parser(Context context, Grammar grammar, ParseTable table);
+static void generate_header(Context context);
 
 void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable table) {
 	(void) grammar;
@@ -75,7 +77,7 @@ void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable tab
 	context.parser_out.fp = open_memstream(&context.parser_out.buffer, &context.parser_out.len);
 	context.lexer_out.fp = open_memstream(&context.lexer_out.buffer, &context.lexer_out.len);
 	context.ast_out.fp = open_memstream(&context.ast_out.buffer, &context.ast_out.len);
-	context.out_file = fopen("verbum.c", "w+");
+	context.source_file = fopen("verbum.c", "w+");
 
 	if(context.table_out.fp == NULL || context.symbol_out.fp == NULL || context.parser_out.fp == NULL ||
 	   context.lexer_out.fp == NULL || context.ast_out.fp == NULL) {
@@ -110,22 +112,26 @@ void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable tab
 	fclose(context.lexer_out.fp);
 	fclose(context.ast_out.fp);
 
-	if((context.includes_out.len > fwrite(context.includes_out.buffer, 1, context.includes_out.len, context.out_file)) ||
-	   (context.table_out.len > fwrite(context.table_out.buffer, 1, context.table_out.len, context.out_file) ||
-	   (context.symbol_out.len > fwrite(context.symbol_out.buffer, 1, context.symbol_out.len, context.out_file)) ||
-	   (context.ast_out.len > fwrite(context.ast_out.buffer, 1, context.ast_out.len, context.out_file)) ||
-	   (context.lexer_out.len > fwrite(context.lexer_out.buffer, 1, context.lexer_out.len, context.out_file)) ||
-	   (context.parser_out.len > fwrite(context.parser_out.buffer, 1, context.parser_out.len, context.out_file)))) {
+	if((context.includes_out.len > fwrite(context.includes_out.buffer, 1, context.includes_out.len, context.source_file)) ||
+	   (context.table_out.len > fwrite(context.table_out.buffer, 1, context.table_out.len, context.source_file) ||
+	   (context.symbol_out.len > fwrite(context.symbol_out.buffer, 1, context.symbol_out.len, context.source_file)) ||
+	   (context.ast_out.len > fwrite(context.ast_out.buffer, 1, context.ast_out.len, context.source_file)) ||
+	   (context.lexer_out.len > fwrite(context.lexer_out.buffer, 1, context.lexer_out.len, context.source_file)) ||
+	   (context.parser_out.len > fwrite(context.parser_out.buffer, 1, context.parser_out.len, context.source_file)))) {
 		// Error
 	}
 
-	fclose(context.out_file);
+	fclose(context.source_file);
 	free(context.includes_out.buffer);
 	free(context.table_out.buffer);
 	free(context.symbol_out.buffer);
 	free(context.ast_out.buffer);
 	free(context.lexer_out.buffer);
 	free(context.parser_out.buffer);
+
+	context.header_file = fopen("verbum.h", "w+");
+	generate_header(context);
+	fclose(context.header_file);
 }
 
 static void generate_includes(Context ctx) {
@@ -249,8 +255,6 @@ static void generate_token_types(FILE *fp, Grammar g) {
 	cvector_free(store);
 }
 
-
-
 /* generate_lexer
  *
  * Emits a table driven lexer: the DFA's transition, accept and codepoint class tables, then a
@@ -309,20 +313,7 @@ static void generate_lexer(Context context, DFATable table) {
 
 static void generate_ast(Context context, Grammar grammar) {
 	generate_token_types(context.ast_out.fp, grammar);
-
-	fprintf(context.ast_out.fp, "typedef struct Lexeme {\n");
-	fprintf(context.ast_out.fp, "\tconst char *data;\n");
-	fprintf(context.ast_out.fp, "\tsize_t length;\n");
-	fprintf(context.ast_out.fp, "} Lexeme;\n");
-	fprintf(context.ast_out.fp, "typedef struct Token {\n");
-	fprintf(context.ast_out.fp, "\tLexeme lexeme;\n");
-	fprintf(context.ast_out.fp, "\tTokenType tag;\n");
-	fprintf(context.ast_out.fp, "\tstruct {\n");
-	fprintf(context.ast_out.fp, "\t\tuint32_t row;\n");
-	fprintf(context.ast_out.fp, "\t\tuint32_t col;\n");
-	fprintf(context.ast_out.fp, "\t} pos;\n");
-	fprintf(context.ast_out.fp, "} Token;\n");
-
+	fputs(ast_definitions, context.ast_out.fp);
 	fprintf(context.ast_out.fp, "typedef enum ASTType {\n");
 
 	rule_set_iterate(grammar.rules, it1, {
@@ -336,10 +327,7 @@ static void generate_ast(Context context, Grammar grammar) {
 
 	fprintf(context.ast_out.fp, "\tASTType_Token,\n");
 	fprintf(context.ast_out.fp, "} ASTType;\n");
-
-	fprintf(context.ast_out.fp, "typedef uint32_t TokenIndex;\n");
 	fprintf(context.ast_out.fp, "typedef uint32_t ASTIndex;\n");
-
 	fprintf(context.ast_out.fp, "typedef struct ASTNode {\n");
 	fprintf(context.ast_out.fp, "\tunion {\n");
 
@@ -359,48 +347,29 @@ static void generate_ast(Context context, Grammar grammar) {
 				fprintf(context.ast_out.fp, "\t\t\tunion {\n");
 			}
 
-
 			for(Definition *it2 = cvector_begin(it1->definitions); it2 != cvector_end(it1->definitions); it2 += 1) {
-				size_t expression = 0;
-
 				if(alternates) {
-					fprintf(context.ast_out.fp, "\t\t\t\tstruct {\n");
+					fputc('\t', context.ast_out.fp);
 				}
+
+				fprintf(context.ast_out.fp, "\t\t\tASTIndex _%zu[%zu];", alternates_count, cvector_size(*it2));
+				alternates_count += 1;
+
+				fprintf(context.ast_out.fp, " /* ");
 
 				for(Symbol *it3 = cvector_begin(*it2); it3 != cvector_end(*it2); it3 += 1) {
-					if(alternates) {
-						fprintf(context.ast_out.fp, "\t\t");
-					}
-
-					fprintf(context.ast_out.fp, "\t\t\t");
-
-					if(it3->mask & SymbolMask_Terminal) {
-						fprintf(context.ast_out.fp, "TokenIndex _%zu;", expression);
-					} else {
-						fprintf(context.ast_out.fp, "ASTIndex _%zu;", expression);
-					}
-
-					fprintf(context.ast_out.fp, " /* ");
 					print_symbol(context.ast_out.fp, *it3);
-					fprintf(context.ast_out.fp, " */\n");
-					expression += 1;
+					fprintf(context.ast_out.fp, ", ");
 				}
 
-				fprintf(context.ast_out.fp, "\t\t");
-
-				if(alternates) {
-					fprintf(context.ast_out.fp, "\t\t");
-					fprintf(context.ast_out.fp, "} _c%zu;\n", alternates_count);
-					alternates_count += 1;
-				}
+				fprintf(context.ast_out.fp, "*/\n");
 			}
 
 			if(alternates) {
 				fprintf(context.ast_out.fp, "\t\t\t};\n");
-				fprintf(context.ast_out.fp, "\t\t");
 			}
 
-			fprintf(context.ast_out.fp, "} ");
+			fprintf(context.ast_out.fp, "\t\t} ");
 			print_symbol(context.ast_out.fp, it1->identifier);
 			fprintf(context.ast_out.fp, ";\n");
 		}
@@ -410,12 +379,7 @@ static void generate_ast(Context context, Grammar grammar) {
 	fprintf(context.ast_out.fp, "\t};\n");
 	fprintf(context.ast_out.fp, "\tASTType tag;\n");
 	fprintf(context.ast_out.fp, "} ASTNode;\n");
-
-	fprintf(context.ast_out.fp, "typedef struct AST {\n");
-	fprintf(context.ast_out.fp, "\tchar *scratch;\n");
-	fprintf(context.ast_out.fp, "\tToken* tokens;\n");
-	fprintf(context.ast_out.fp, "\tASTNode* nodes;\n");
-	fprintf(context.ast_out.fp, "} AST;\n");
+	fprintf(context.ast_out.fp, "typedef ASTNode *AST;\n");
 }
 
 static void print_symbol(FILE *fp, Symbol s) {
@@ -563,12 +527,8 @@ static void generate_parser(Context context, Grammar grammar, ParseTable table) 
 			for(size_t j = 0; j < cvector_size(it1->definitions[i]); j += 1) {
 				fprintf(fp, "\t\tnode.");
 				print_symbol(fp, it1->identifier);
-
-				if(alternates) {
-					fprintf(fp, "._c%zu", i);
-				}
-
-				fprintf(fp, "._%zu = children[%zu];\n", j, j);
+				fprintf(fp, "._%zu", i);
+				fprintf(fp, "[%zu] = children[%zu];\n", j, j);
 			}
 
 			fprintf(fp, "\t\tbreak;\n");
@@ -610,4 +570,8 @@ static void generate_parser(Context context, Grammar grammar, ParseTable table) 
 	fprintf(fp, "}\n");
 
 	fputs(parser_driver, fp);
+}
+
+static void generate_header(Context context) {
+	(void) context;
 }

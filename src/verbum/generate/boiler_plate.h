@@ -38,4 +38,6 @@ extern const char * const includes;
  */
 extern const char *const table_definitions;
 
+extern const char * const ast_definitions;
+
 #endif

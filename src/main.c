@@ -26,7 +26,8 @@
 
 
 
-void verbum(int argc, char **argv);
+void generate(int argc, char **argv);
+void version(int argc, char **argv);
 
 int main(int argc, char **argv) {
 #ifdef FORGE_RELEASE
@@ -53,7 +54,18 @@ int main(int argc, char **argv) {
 					{ CLI_HELP_OPTION },
 					{ END_OF_OPTIONS },
 				},
-				.function = verbum,
+				.function = generate,
+			},
+			(struct optparse_cmd) {
+				.name = "version",
+				.about = "report verbum version",
+				.description = "report verbum version",
+				.usage = "version",
+				.options = (struct optparse_opt []) {
+					{ CLI_HELP_OPTION },
+					{ END_OF_OPTIONS },
+				},
+				.function = version,
 			},
 			{ END_OF_SUBCOMMANDS },
 		},
@@ -69,7 +81,7 @@ int main(int argc, char **argv) {
 }
 
 
-void verbum(int argc, char **argv) {
+void generate(int argc, char **argv) {
 	if(argc != 2) {
 		fprintf(stderr, "Expected file got none!\n");
 		exit(EXIT_FAILURE);
@@ -103,4 +115,10 @@ void verbum(int argc, char **argv) {
 	grammar_delete(&grammar);
 	cvector_free(rules);
 	lexer_delete(&lexer);
+}
+
+void version(int argc, char **argv) {
+	(void) argc, (void) argv;
+
+	fputs("verbum 0.1.0\n", stdout);
 }

@@ -63,17 +63,18 @@ typedef struct Context {
 
 static void generate_includes(Context ctx);
 static void generate_table(Context ctx, Grammar grammar, ParseTable table);
-static void print_symbol(FILE *fp, Symbol s) __attribute__((unused));
+static void print_symbol(FILE *fp, Symbol s);
 static void print_symbols(Context ctx, Grammar g);
 static void generate_token_types(FILE *fp, Grammar g);
-static void generate_ast(Context context, Grammar grammar);
+static void generate_ast(Context context);
 static void generate_lexer(Context context, DFATable table);
-static void generate_parser(Context context, Grammar grammar, ParseTable table);
+static void generate_parser(Context context);
+static void generate_ast_types(FILE *fp, Grammar grammar);
 static void generate_header(Context context, Grammar grammar);
-static void generate_api(Context context, Grammar grammar);
+static size_t children_depth(Grammar grammar, Symbol identifier);
+static void generate_api(Context context);
 
 void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable table) {
-	(void) grammar;
 	(void) raw_rules;
 	Context context = { 0 };
 
@@ -97,7 +98,7 @@ void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable tab
 	generate_includes(context);
 	generate_table(context, grammar, table);
 	print_symbols(context, grammar);
-	generate_ast(context, grammar);
+	generate_ast(context);
 
 	DFA dfa;
 
@@ -112,9 +113,9 @@ void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable tab
 	}
 
 	dfa_delete(&dfa);
-	generate_parser(context, grammar, table);
+	generate_parser(context);
 	generate_header(context, grammar);
-	generate_api(context, grammar);
+	generate_api(context);
 
 	fclose(context.header_file);
 	fclose(context.includes_out.fp);
@@ -150,13 +151,22 @@ static void generate_includes(Context ctx) {
 }
 
 static void generate_table(Context ctx, Grammar grammar, ParseTable table) {
-	(void) grammar;
 	FILE *fp = ctx.table_out.fp;
+	// C has no empty arrays, a node without children still gets one unused slot
+	size_t max_production_length = 1;
+
+	for(size_t i = 0; i < table.num_productions; i += 1) {
+		if(table.productions[i].length > max_production_length) {
+			max_production_length = table.productions[i].length;
+		}
+	}
 
 	fputs(table_definitions, fp);
 	fprintf(fp, "#define ACTION_TABLE_COLUMNS %zu\n", (size_t) table.num_terminals + 1);
 	fprintf(fp, "#define GOTO_TABLE_COLUMNS %zu\n", (size_t) table.num_nonterminals);
 	fprintf(fp, "#define NUM_PRODUCTIONS %zu\n", (size_t) table.num_productions);
+	fprintf(fp, "#define NUM_NONTERMINALS %zu\n", (size_t) table.num_nonterminals);
+	fprintf(fp, "#define MAX_PRODUCTION_LENGTH %zu\n", max_production_length);
 	fprintf(fp, "static const ParseTableAction action_table[%zu * ACTION_TABLE_COLUMNS] = {\n", (size_t) table.num_states);
 
 	for(size_t state_index = 0; state_index < table.num_states; state_index += 1) {
@@ -210,6 +220,46 @@ static void generate_table(Context ctx, Grammar grammar, ParseTable table) {
 	}
 
 	fprintf(fp, "};\n");
+
+	size_t num_nonterminal_entries = table.num_nonterminals > 0 ? table.num_nonterminals : 1;
+	cvector(bool) hoisted = NULL;
+
+	cvector_resize(hoisted, num_nonterminal_entries, false);
+
+	symbol_set_iterate(grammar.nonterminals, it1, {
+		bool unused;
+		hoisted[symbol_set_index(grammar.nonterminals, *it1, &unused)] = symbol_is_hoisted(*it1);
+	});
+
+	fprintf(fp, "/* first_production\n");
+	fprintf(fp, " *\n");
+	fprintf(fp, " * First production of each nonterminal, a production's offset from it is its alternative\n");
+	fprintf(fp, " */\n");
+	fprintf(fp, "static const uint32_t first_production[%zu] = {\n", num_nonterminal_entries);
+
+	// Productions are grouped by nonterminal in ascending order
+	for(size_t i = 0, production = 0; i < num_nonterminal_entries; i += 1) {
+		while(production < table.num_productions && table.productions[production].lhs < i) {
+			production += 1;
+		}
+
+		fprintf(fp, "\t%zu,\n", production);
+	}
+
+	fprintf(fp, "};\n");
+	fprintf(fp, "/* hoisted\n");
+	fprintf(fp, " *\n");
+	fprintf(fp, " * Whether each nonterminal was hoisted out of a rule, such nodes are hidden from the public interface\n");
+	fprintf(fp, " */\n");
+	fprintf(fp, "static const bool hoisted[%zu] = {\n", num_nonterminal_entries);
+
+	for(size_t i = 0; i < num_nonterminal_entries; i += 1) {
+		fprintf(fp, "\t%s,\n", hoisted[i] ? "true" : "false");
+	}
+
+	fprintf(fp, "};\n");
+
+	cvector_free(hoisted);
 }
 
 /* generate_token_types
@@ -220,8 +270,12 @@ static void generate_table(Context ctx, Grammar grammar, ParseTable table) {
  * 	T       end of input
  * 	T + 1   invalid text, not a column, the lexer's error token
  *
- * Terminals named by a lexical rule keep that name (TokenType_identifier). Literals are not valid
- * C identifiers, so they are named by index (TokenType_Literal3) with the literal in a comment.
+ * Terminals named by a lexical rule keep that name (VerbumTokenType_identifier). Literals are not
+ * valid C identifiers, so they are named by index (VerbumTokenTypeLiteral3) with the literal in a
+ * comment.
+ *
+ * Only names from the grammar follow VerbumTokenType_, built in members omit the underscore so no
+ * rule name can collide with them. VerbumASTType does the same.
  */
 static void generate_token_types(FILE *fp, Grammar g) {
 	size_t num_terminals = symbol_set_size(g.terminals);
@@ -241,7 +295,7 @@ static void generate_token_types(FILE *fp, Grammar g) {
 		bool literal = s.lexeme.length > 0 && (s.lexeme.data[0] == '"' || s.lexeme.data[0] == '\'');
 
 		if(literal) {
-			fprintf(fp, "\tVerbumTokenType_Literal%zu = %zu, /* ", i, i);
+			fprintf(fp, "\tVerbumTokenTypeLiteral%zu = %zu, /* ", i, i);
 			// Keep "*/" in a literal from closing the comment early
 			for(size_t j = 0; j < s.lexeme.length; j += 1) {
 				fputc(s.lexeme.data[j], fp);
@@ -258,9 +312,9 @@ static void generate_token_types(FILE *fp, Grammar g) {
 		}
 	}
 
-	fprintf(fp, "\tVerbumTokenType_EOF = %zu,\n", num_terminals);
+	fprintf(fp, "\tVerbumTokenTypeEOF = %zu,\n", num_terminals);
 	// Not an action table column, the lexer returns it for text that starts no token
-	fprintf(fp, "\tVerbumTokenType_Invalid = %zu,\n", num_terminals + 1);
+	fprintf(fp, "\tVerbumTokenTypeInvalid = %zu,\n", num_terminals + 1);
 	fprintf(fp, "} VerbumTokenType;\n");
 
 	cvector_free(store);
@@ -322,84 +376,16 @@ static void generate_lexer(Context context, DFATable table) {
 	fputs(lexer_driver, fp);
 }
 
-static void generate_ast(Context context, Grammar grammar) {
-	fprintf(context.ast_out.fp, "typedef enum ASTType {\n");
-	size_t type_index = 0;
-
-	rule_set_iterate(grammar.rules, it1, {
-		// Same rules as the ASTNode union, hoisted rules are reduced into nodes too
-		if(!(it1->mask & RuleMask_Lexical) && !symbol_equals(it1->identifier, grammar.start->identifier)) {
-			fprintf(context.ast_out.fp, "\tASTType_");
-			print_symbol(context.ast_out.fp, it1->identifier);
-			fprintf(context.ast_out.fp, " = %zu,\n", type_index);
-		}
-
-		type_index += 1;
-	});
-
-	fprintf(context.ast_out.fp, "\tASTType_Token = %zu,\n", type_index);
-	fprintf(context.ast_out.fp, "} ASTType;\n");
-	fprintf(context.ast_out.fp, "typedef uint32_t ASTIndex;\n");
-	fprintf(context.ast_out.fp, "typedef struct ASTNode {\n");
-	fprintf(context.ast_out.fp, "\tunion {\n");
-
-	rule_set_iterate(grammar.rules, it1, {
-		bool alternates = false;
-		size_t alternates_count = 0;
-
-		if(cvector_size(it1->definitions) > 1) {
-			alternates = true;
-		}
-		
-		if(!(it1->mask & RuleMask_Lexical) && !symbol_equals(it1->identifier, grammar.start->identifier)) {
-			fprintf(context.ast_out.fp, "\t\tstruct {\n");
-
-			if(alternates) {
-				fprintf(context.ast_out.fp, "\t\t\tsize_t tag;\n");
-				fprintf(context.ast_out.fp, "\t\t\tunion {\n");
-			}
-
-			for(Definition *it2 = cvector_begin(it1->definitions); it2 != cvector_end(it1->definitions); it2 += 1) {
-				if(alternates) {
-					fputc('\t', context.ast_out.fp);
-				}
-
-				fprintf(context.ast_out.fp, "\t\t\tASTIndex _%zu[%zu];", alternates_count, cvector_size(*it2));
-				alternates_count += 1;
-
-				fprintf(context.ast_out.fp, " /* ");
-
-				for(Symbol *it3 = cvector_begin(*it2); it3 != cvector_end(*it2); it3 += 1) {
-					print_symbol(context.ast_out.fp, *it3);
-					fprintf(context.ast_out.fp, ", ");
-				}
-
-				fprintf(context.ast_out.fp, "*/\n");
-			}
-
-			if(alternates) {
-				fprintf(context.ast_out.fp, "\t\t\t};\n");
-			}
-
-			fprintf(context.ast_out.fp, "\t\t} ");
-			print_symbol(context.ast_out.fp, it1->identifier);
-			fprintf(context.ast_out.fp, ";\n");
-		}
-	});
-
-	fprintf(context.ast_out.fp, "\t\tVerbumToken token;\n");
-	fprintf(context.ast_out.fp, "\t};\n");
-	fprintf(context.ast_out.fp, "\tASTType tag;\n");
-	fprintf(context.ast_out.fp, "} ASTNode;\n");
-	fprintf(context.ast_out.fp, "typedef ASTNode *AST;\n");
+static void generate_ast(Context context) {
+	fputs(ast_node_definition, context.ast_out.fp);
 }
 
+/* print_symbol
+ *
+ * Prints the name of a symbol from the grammar, hoisted symbols have none
+ */
 static void print_symbol(FILE *fp, Symbol s) {
-	if(s.mask & (SymbolMask_Repetition | SymbolMask_Optional | SymbolMask_Group)) {
-		fprintf(fp, "_%.*s%u", (int) s.lexeme.length, s.lexeme.data, s.mask >> SYMBOL_MASK_INDEX_OFFSET);
-	} else {
-		fprintf(fp, "%.*s", (int) s.lexeme.length, s.lexeme.data);
-	}
+	fprintf(fp, "%.*s", (int) s.lexeme.length, s.lexeme.data);
 }
 
 /* print_escaped
@@ -485,187 +471,118 @@ static void print_symbols(Context ctx, Grammar g) {
 	cvector_free(store);
 }
 
-/* generate_parser
+static void generate_parser(Context context) {
+	fputs(parser_declarations, context.parser_out.fp);
+	fputs(parser_driver, context.parser_out.fp);
+}
+
+/* generate_ast_types
  *
- * Emits the parser: one ast_new_<nonterminal> per ASTNode union member that builds the node of each
- * of its productions, parser_reduce to dispatch a production to them, and the fixed driver.
- *
- * A production's id is the first production of its nonterminal plus its definition index, the
- * numbering of parse_table_productions.
+ * Emits the VerbumASTType enum. A node's type is the goto table column of its nonterminal, tokens
+ * come after the last column. Hoisted nonterminals and the augmented start have no member, so the
+ * values may have gaps.
  */
-static void generate_parser(Context context, Grammar grammar, ParseTable table) {
-	FILE *fp = context.parser_out.fp;
+static void generate_ast_types(FILE *fp, Grammar grammar) {
+	size_t num_nonterminals = symbol_set_size(grammar.nonterminals);
+	cvector(Symbol) store = NULL;
 
-	fputs(parser_declarations, fp);
+	cvector_resize(store, num_nonterminals, (Symbol) { 0 });
 
-	rule_set_iterate(grammar.rules, it1, {
-		bool found = true;
-		size_t lhs = symbol_set_index(grammar.nonterminals, it1->identifier, &found);
-		bool alternates = cvector_size(it1->definitions) > 1;
-		size_t base = 0;
-
-		if((it1->mask & RuleMask_Lexical) || symbol_equals(it1->identifier, grammar.start->identifier) || !found) {
-			continue;
-		}
-
-		// Productions are grouped by nonterminal, the first with this lhs is the first definition
-		while(base < table.num_productions && table.productions[base].lhs != lhs) {
-			base += 1;
-		}
-
-		fprintf(fp, "static bool ast_new_");
-		print_symbol(fp, it1->identifier);
-		fprintf(fp, "(AST *ast, cvector(ASTIndex) *node_stack, cvector(uint32_t) *state_stack, uint32_t production) {\n");
-		fprintf(fp, "\tconst ASTIndex *children = *node_stack + cvector_size(*node_stack) - pop_count[production];\n");
-		fprintf(fp, "\tASTNode node = {\n");
-		fprintf(fp, "\t\t.tag = ASTType_");
-		print_symbol(fp, it1->identifier);
-		fprintf(fp, ",\n");
-		fprintf(fp, "\t};\n");
-		fprintf(fp, "\n");
-		fprintf(fp, "\t(void) children;\n");
-		fprintf(fp, "\n");
-		fprintf(fp, "\tswitch(production) {\n");
-
-		for(size_t i = 0; i < cvector_size(it1->definitions); i += 1) {
-			fprintf(fp, "\tcase %zu:\n", base + i);
-
-			if(alternates) {
-				fprintf(fp, "\t\tnode.");
-				print_symbol(fp, it1->identifier);
-				fprintf(fp, ".tag = %zu;\n", i);
-			}
-
-			for(size_t j = 0; j < cvector_size(it1->definitions[i]); j += 1) {
-				fprintf(fp, "\t\tnode.");
-				print_symbol(fp, it1->identifier);
-				fprintf(fp, "._%zu", i);
-				fprintf(fp, "[%zu] = children[%zu];\n", j, j);
-			}
-
-			fprintf(fp, "\t\tbreak;\n");
-		}
-
-		fprintf(fp, "\tdefault:\n");
-		fprintf(fp, "\t\treturn false;\n");
-		fprintf(fp, "\t}\n");
-		fprintf(fp, "\n");
-		fprintf(fp, "\treturn ast_push(ast, node_stack, state_stack, production, node);\n");
-		fprintf(fp, "}\n");
+	symbol_set_iterate(grammar.nonterminals, it1, {
+		bool unused;
+		store[symbol_set_index(grammar.nonterminals, *it1, &unused)] = *it1;
 	});
 
-	fprintf(fp, "/* parser_reduce\n");
-	fprintf(fp, " *\n");
-	fprintf(fp, " * Reduces by a production, building the node of its nonterminal\n");
-	fprintf(fp, " *\n");
-	fprintf(fp, " * RETURNS:\n");
-	fprintf(fp, " * \tfalse if the production cannot be reduced, the start production is only ever accepted\n");
-	fprintf(fp, " */\n");
-	fprintf(fp, "static bool parser_reduce(AST *ast, cvector(ASTIndex) *node_stack, cvector(uint32_t) *state_stack, uint32_t production) {\n");
-	fprintf(fp, "\tswitch(production_lhs[production]) {\n");
+	fprintf(fp, "typedef enum VerbumASTType {\n");
 
-	rule_set_iterate(grammar.rules, it1, {
-		bool found = true;
-		size_t lhs = symbol_set_index(grammar.nonterminals, it1->identifier, &found);
+	for(size_t i = 0; i < num_nonterminals; i += 1) {
+		// A nonterminal without a rule is never reduced
+		bool defined = cvector_size(rule_set_get(grammar.rules, store[i]).definitions) > 0;
 
-		if((it1->mask & RuleMask_Lexical) || symbol_equals(it1->identifier, grammar.start->identifier) || !found) {
-			continue;
+		if(defined && !symbol_is_hoisted(store[i]) && !symbol_equals(store[i], grammar.start->identifier)) {
+			fprintf(fp, "\tVerbumASTType_");
+			print_symbol(fp, store[i]);
+			fprintf(fp, " = %zu,\n", i);
 		}
+	}
 
-		fprintf(fp, "\tcase %zu:\n\t\treturn ast_new_", lhs);
-		print_symbol(fp, it1->identifier);
-		fprintf(fp, "(ast, node_stack, state_stack, production);\n");
-	});
+	fprintf(fp, "\tVerbumASTTypeToken = %zu,\n", num_nonterminals);
+	fprintf(fp, "} VerbumASTType;\n");
 
-	fprintf(fp, "\t\tdefault: return false;\n");
-	fprintf(fp, "\t}\n");
-	fprintf(fp, "}\n");
-
-	fputs(parser_driver, fp);
+	cvector_free(store);
 }
 
 static void generate_header(Context context, Grammar grammar) {
-	(void) context;
-	(void) grammar;
 	FILE *fp = context.header_file;
 
 	fprintf(fp, "#ifndef VERBUM_H\n");
 	fprintf(fp, "#define VERBUM_H\n");
 	fprintf(fp, "#include <stdint.h>\n");
 	fprintf(fp, "#include <stddef.h>\n");
+	fprintf(fp, "#include <stdbool.h>\n");
+	fprintf(fp, "#ifdef __cplusplus\n");
+	fprintf(fp, "extern \"C\" {\n");
+	fprintf(fp, "#endif\n");
 
-	size_t type_index = 0;
+	size_t max_depth = 1;
+
+	rule_set_iterate(grammar.rules, it1, {
+		// Iteration only ever begins at a public rule
+		if(!(it1->mask & RuleMask_Lexical) && !symbol_is_hoisted(it1->identifier)) {
+			size_t depth = children_depth(grammar, it1->identifier);
+
+			if(depth > max_depth) {
+				max_depth = depth;
+			}
+		}
+	});
+
 	generate_token_types(fp, grammar);
 	fputs(ast_definitions, fp);
+	generate_ast_types(fp, grammar);
 
-	fprintf(fp, "typedef enum VerbumASTType {\n");
+	fprintf(fp, "#define VERBUM_CHILDREN_MAX_DEPTH %zu\n", max_depth);
+	fputs(api_declarations, fp);
 
-	rule_set_iterate(grammar.rules, it1, {
-		// Same rules as the ASTNode union, hoisted rules are reduced into nodes too
-		bool printable = !(it1->mask & RuleMask_Lexical) && !symbol_equals(it1->identifier, grammar.start->identifier);
-		if(printable && !(symbol_is_hoisted(it1->identifier))) {
-			fprintf(fp, "\tVerbumASTType_");
-			print_symbol(fp, it1->identifier);
-			fprintf(fp, " = %zu,\n", type_index);
-		}
-
-		type_index += 1;
-	});
-
-	fprintf(fp, "\tVerbumASTType_Token = %zu,\n", type_index);
-	fprintf(fp, "} VerbumASTType;\n");
-	fprintf(fp, "typedef struct ASTNode *VerbumAST;\n");
-	fprintf(fp, "VerbumAST verbum_parse(const char *source, size_t length);\n");
-
-	fprintf(fp, "#endif");
+	fprintf(fp, "#ifdef __cplusplus\n");
+	fprintf(fp, "}\n");
+	fprintf(fp, "#endif\n");
+	fprintf(fp, "#endif\n");
 }
 
-static void generate_api(Context context, Grammar grammar) {
-	FILE *fp = context.api_out.fp;
+/* children_depth
+ *
+ * Frames verbum_children_next needs to walk a rule. A frame is popped before descending into its
+ * last child, so a hoisted symbol only adds a frame when it is not last. A repetition refers to
+ * itself last, it is already counted.
+ */
+static size_t children_depth(Grammar grammar, Symbol identifier) {
+	Rule rule = rule_set_get(grammar.rules, identifier);
+	size_t result = 1;
 
-	fprintf(fp, "ASTIndex * verbum_get_children(AST ast, uint32_t index) {\n");
-	fprintf(fp, "\tswitch(ast[index].tag) {\n");
-	rule_set_iterate(grammar.rules, it1, {
-		// Same rules as the ASTNode union, hoisted rules are reduced into nodes too
-		bool printable = !(it1->mask & RuleMask_Lexical) && !symbol_equals(it1->identifier, grammar.start->identifier);
+	for(Definition *it1 = cvector_begin(rule.definitions); it1 != cvector_end(rule.definitions); it1 += 1) {
+		for(size_t i = 0; i < cvector_size(*it1); i += 1) {
+			Symbol s = (*it1)[i];
 
-		if(printable && !(symbol_is_hoisted(it1->identifier))) {
-			fprintf(fp, "\tcase VerbumASTType_");
-			print_symbol(fp, it1->identifier);
-			fprintf(fp, ":\n");
-
-			if(cvector_size(it1->definitions) > 1) {
-				fprintf(fp, "\t\t");
-				for(size_t i = 0; i < cvector_size(it1->definitions); i += 1) {
-					fprintf(fp, "if(ast[index].");
-					print_symbol(fp, it1->identifier);
-					fprintf(fp, ".tag == %zu) {\n", i);
-					fprintf(fp, "\t\t\treturn ast[index].");
-					print_symbol(fp, it1->identifier);
-					fprintf(fp, "._%zu;\n", i);
-
-					if(i + 1 < cvector_size(it1->definitions)) {
-						fprintf(fp, "\t\t} else ");
-					} else {
-						fprintf(fp, "\t\t}\n");
-					}
-				}
-			} else {
-				fprintf(fp, "\t\treturn ast[index].");
-				print_symbol(fp, it1->identifier);
-				fprintf(fp, "._0;\n");
+			if(!symbol_is_hoisted(s) || symbol_equals(s, identifier)) {
+				continue;
 			}
 
-			fprintf(fp, "\t\tbreak;\n");
+			size_t depth = children_depth(grammar, s);
+
+			if(i + 1 < cvector_size(*it1)) {
+				depth += 1;
+			}
+
+			if(depth > result) {
+				result = depth;
+			}
 		}
+	}
 
-	});
+	return result;
+}
 
-	fprintf(fp, "\tdefault:\n");
-	fprintf(fp, "\t\tbreak;\n");
-
-	fprintf(fp, "\t}\n");
-	fprintf(fp, "\n");
-	fprintf(fp, "\treturn NULL;\n");
-	fprintf(fp, "}\n");
+static void generate_api(Context context) {
+	fputs(api_definitions, context.api_out.fp);
 }

@@ -39,6 +39,7 @@ typedef enum TokenType {
 
 	TokenType_Operator,
 	TokenType_Equal, // =
+	// Eventually this will be removed and '=' will be the only assignment operator
 	TokenType_ColonEqual, // :=
         TokenType_Pipe, // |
 	TokenType_Comma, // ,

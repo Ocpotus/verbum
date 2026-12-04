@@ -5,7 +5,6 @@
 
 #include "../../lib/log.c/log.h"
 #include "../../lib/c-vector/cvector.h"
-//#include "../../lib/hashmap.c/hashmap.h"
 
 #include "../memory/memory.h"
 #include "../symbol/symbol.h"
@@ -775,6 +774,7 @@ static void row_union(Builder *b, LaneTable *t, size_t x, size_t y) {
 
 static bool context_mergeable(Builder *b, size_t n, cvector(LookaheadSet) x, cvector(LookaheadSet) y) {
 	log_debug("Entering %s", __FUNCTION__);
+	// This is stupid
 	for(size_t i = 0; i < n; i += 1) {
 		for(size_t j = i + 1; j < n; j += 1) {
 			for(size_t w = 0; w < b->automaton->word_count; w += 1) {

@@ -2,6 +2,7 @@
 #define VERBUM_CLI_H
 
 
+// Extern cause why not?
 extern int keep;
 
 void cli_generate(int argc, char **argv);

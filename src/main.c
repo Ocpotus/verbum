@@ -33,7 +33,7 @@ int main(int argc, char **argv) {
 				.name = "generate",
 				.about = "generates parser",
 				.description = "generates parser",
-				.usage = "generate <FILE> [-- <COMPILER FLAGS...>]",
+				.usage = "generate <FILE> [<OPTIONS>] [-- <COMPILER FLAGS...>]",
 				.options = (struct optparse_opt []) {
 					{ CLI_HELP_OPTION },
 					(struct optparse_opt) {

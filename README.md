@@ -37,7 +37,7 @@ $ verbum generate <path> -- gcc -x c -c <out> -
 ```
 To keep the generated file while compiling use `--keep` or `-k`:
 ```
-$ verbum generate <path> --kep -- gcc -x -c <out> -
+$ verbum generate <path> --kep -- gcc -x -c - -o <out>
 ```
 
 ### Accepted syntax

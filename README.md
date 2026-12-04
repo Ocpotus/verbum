@@ -29,7 +29,15 @@ $ forge build --release # release
 ### Running
 Running the following will produce a `verbum.c` file containing the generated code:
 ```
-@ verbum generate <path>
+$ verbum generate <path>
+```
+You can specify how the generated `verbum.c` file is compiled with args following `--`:
+```
+$ verbum generate <path> -- gcc -x c -c <out> -
+```
+To keep the generated file while compiling use `--keep` or `-k`:
+```
+$ verbum generate <path> --kep -- gcc -x -c <out> -
 ```
 
 ### Accepted syntax

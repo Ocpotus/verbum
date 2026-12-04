@@ -74,7 +74,7 @@ static void generate_header(Context context, Grammar grammar);
 static size_t children_depth(Grammar grammar, Symbol identifier);
 static void generate_api(Context context);
 
-void verbum_generate(Grammar grammar, ParseTable table) {
+void verbum_generate(Grammar grammar, ParseTable table, FILE *source_out) {
 	Context context = { 0 };
 
 	context.includes_out.fp = open_memstream(&context.includes_out.buffer, &context.includes_out.len);
@@ -84,7 +84,7 @@ void verbum_generate(Grammar grammar, ParseTable table) {
 	context.lexer_out.fp = open_memstream(&context.lexer_out.buffer, &context.lexer_out.len);
 	context.ast_out.fp = open_memstream(&context.ast_out.buffer, &context.ast_out.len);
 	context.api_out.fp = open_memstream(&context.api_out.buffer, &context.api_out.len);
-	context.source_file = fopen("verbum.c", "w+");
+	context.source_file = source_out;
 	context.header_file = fopen("verbum.h", "w+");
 
 	if(context.includes_out.fp == NULL || context.table_out.fp == NULL || context.symbol_out.fp == NULL ||
@@ -135,7 +135,7 @@ void verbum_generate(Grammar grammar, ParseTable table) {
 		// Error
 	}
 
-	fclose(context.source_file);
+	fflush(context.source_file); // caller owns source_out
 	free(context.includes_out.buffer);
 	free(context.table_out.buffer);
 	free(context.symbol_out.buffer);

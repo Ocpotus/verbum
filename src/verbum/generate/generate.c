@@ -74,8 +74,7 @@ static void generate_header(Context context, Grammar grammar);
 static size_t children_depth(Grammar grammar, Symbol identifier);
 static void generate_api(Context context);
 
-void verbum_generate(cvector(RawRule) raw_rules, Grammar grammar, ParseTable table) {
-	(void) raw_rules;
+void verbum_generate(Grammar grammar, ParseTable table) {
 	Context context = { 0 };
 
 	context.includes_out.fp = open_memstream(&context.includes_out.buffer, &context.includes_out.len);

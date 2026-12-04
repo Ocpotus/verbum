@@ -8,13 +8,11 @@
 #include "lib/optparse99/optparse99.h"
 
 #include "verbum/lexer/lexer.h"
-#include "verbum/analyzer/analyzer.h"
 #include "verbum/lr0/lr0.h"
 #include "verbum/lr1/lr1.h"
 #include "verbum/lane_table/lane_table.h"
 #include "verbum/parse/parse.h"
 #include "verbum/table/table.h"
-#include "verbum/rule/rule.h"
 #include "verbum/generate/generate.h"
 
 
@@ -88,8 +86,7 @@ void generate(int argc, char **argv) {
 	}
 
 	Lexer lexer = lexer_new(argv[1]);
-	cvector(RawRule) rules = verbum_parse(&lexer);
-	Grammar grammar = analyzer_analyze(rules);
+	Grammar grammar = parse(&lexer);
 	LR0Automaton lr0 = lr0_new(grammar);
 	cvector(size_t) conflicts = NULL;
 	LR1Automaton lane_table = lane_table_new(grammar, lr0, &conflicts);
@@ -102,18 +99,12 @@ void generate(int argc, char **argv) {
 		log_info("Conflict for %zu", *it1);
 	}
 
-	verbum_generate(rules, grammar, table);
-
-	for(RawRule *it1 = cvector_begin(rules); it1 != cvector_end(rules); it1 += 1) {
-		raw_rule_delete(it1);
-	}
-
+	verbum_generate(grammar, table);
 	parse_table_delete(&table);
 	cvector_free(conflicts);
 	lr1_delete(lane_table);
 	lr0_delete(lr0);
 	grammar_delete(&grammar);
-	cvector_free(rules);
 	lexer_delete(&lexer);
 }
 

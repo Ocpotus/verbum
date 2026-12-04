@@ -1,13 +1,17 @@
 #ifndef VERBUM_PARSE_H
 #define VERBUM_PARSE_H
 
-#include "../../lib/c-vector/cvector.h"
-
 #include "../lexer/lexer.h"
-#include "../rule/rule.h"
+#include "../grammar/grammar.h"
 
 
-cvector(RawRule) verbum_parse(Lexer *l);
+/* Constructs a grammar from a vector of raw rules
+ *
+ * NOTES:
+ * 	the grammar borrows lexemes from the Lexer that produced the rules,
+ * 	delete the Grammar before the Lexer
+ */
+Grammar parse(Lexer *lexer);
 
 
 #endif
